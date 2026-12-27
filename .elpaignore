@@ -1,0 +1,8 @@
+test
+.scratch
+.gitignore
+.elpaignore
+*.so
+*.dylib
+*.dll
+*.elc

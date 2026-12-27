@@ -1,0 +1,8 @@
+*.so
+*.dylib
+*.dll
+*.elc
+.scratch/
+test/fixtures/*.aux
+test/fixtures/*.log
+test/fixtures/*.out

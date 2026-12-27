@@ -1,0 +1,302 @@
+#+TITLE: EmuReader Fit Content
+#+AUTHOR: EssenMoon
+#+OPTIONS: toc:nil
+
+= EmuReader Fit Content =
+
+This package adds content-aware fitting commands to
+[[https://codeberg.org/MonadicSheep/emureader][EmuReader]].  It does not patch or
+replace EmuReader's renderer.  A separate MuPDF dynamic module measures a page,
+and a small Emacs Lisp layer applies the resulting scale and position through
+EmuReader's own commands.
+
+The package exists because Sioyek's smart fit uses a density projection of the
+page.  That projection is intentionally biased toward the dominant text block:
+short margin notes, headings set in the margin, and similarly sparse material
+can fall outside the fitted box.  This package keeps Sioyek's heuristic as one
+scope and adds a complete visible-content scope that includes that material.
+
+* Features
+
+- =emureader-fit-content-main=: Sioyek's smart-fit main-content heuristic.
+- =emureader-fit-content-completion=: all visible, non-noise content, including
+  sparse margin notes and headings.
+- Width, height, and both-axis variants of both scopes.
+- =emureader-fit-content-auto-mode=: optional automatic refitting when the displayed
+  page or window size changes.
+- A native module built against the same system MuPDF that EmuReader uses; no
+  Qt, no Sioyek binary, and no external =mutool= process is required.
+- Content-bound caching per file version, page, rotation, scope, and padding.
+
+The two scopes are:
+
+| Scope      | Meaning                                    | Default for |
+|------------+--------------------------------------------+-------------|
+| =completion= | Union of visible, non-noise ink components | Auto mode   |
+| =main=       | Sioyek's density-thresholded main block    | Explicit    |
+
+=completion= is deliberately conservative: it can include running headers,
+footers, page numbers, and watermarks as content.  That may make some pages fit
+more loosely, but it avoids silently dropping sparse margin material.
+
+* Requirements
+
+- GNU Emacs 27.1 or newer with dynamic module support.
+- =emureader= 0.4.1 or newer.
+- MuPDF 1.26 or newer with development headers and libraries.
+- A C compiler, GNU Make, and =pkg-config= for building the native module.
+- A graphical Emacs frame.  EmuReader itself displays page images and needs a
+  graphical window for the fit commands.
+
+These are the same MuPDF/build prerequisites that EmuReader already needs.  The
+unit tests load the package in batch mode, but the page display and automatic
+refitting are verified by the graphical tests (see [[*Tests][Tests]]).
+
+* Installation and building
+
+Place this directory on Emacs's =load-path= (or install it from a package
+archive once published) and build the native module once:
+
+#+begin_src emacs-lisp
+(add-to-list 'load-path "/path/to/emureader-fit-content")
+(require 'emureader-fit-content)
+(emureader-fit-content-build)
+#+end_src
+
+Alternatively, build from a shell:
+
+#+begin_src shell
+cd /path/to/emureader-fit-content
+make module
+#+end_src
+
+The build command also works from Emacs:
+
+#+begin_example
+M-x emureader-fit-content-build
+#+end_example
+
+The build target uses =pkg-config --cflags mupdf= and
+=pkg-config --libs mupdf=.  If the native module file is missing, the fit
+commands offer to build it.
+
+Example setup with =use-package=:
+
+#+begin_src emacs-lisp
+(use-package emureader-fit-content
+  :load-path "/path/to/emureader-fit-content"
+  :after emureader
+  :commands (emureader-fit-content-main
+             emureader-fit-content-completion)
+  :bind (:map emureader-mode-map
+              ("C-c m" . emureader-fit-content-main)
+              ("C-c f" . emureader-fit-content-completion))
+  :hook (emureader-mode . emureader-fit-content-auto-mode)
+  :config
+  ;; Build once, or use M-x emureader-fit-content-build.
+  (unless (emureader-fit-content-module-available-p)
+    (message "Run M-x emureader-fit-content-build once")))
+#+end_src
+
+The =C-c <letter>= examples are suggestions for your user keymap; the package
+does not bind any keys by default.
+
+* Commands
+
+| Command                                 | Scope      | Axis   |
+|-----------------------------------------+------------+--------|
+| =emureader-fit-content-main=              | =main=       | width  |
+| =emureader-fit-content-completion=        | =completion= | width  |
+| =emureader-fit-content-main-height=       | =main=       | height |
+| =emureader-fit-content-main-both=         | =main=       | both   |
+| =emureader-fit-content-completion-height= | =completion= | height |
+| =emureader-fit-content-completion-both=   | =completion= | both   |
+
+The two primary commands fit the width, which corresponds to Sioyek's
+=fit_to_page_width_smart= (F10).  The width-only axis leaves the vertical scroll
+position alone.  Height fits center the content vertically.  Both-axis fits
+center the content vertically and also horizontally when the page image is
+wider than the window.
+
+=emureader-fit-content-auto-mode= is a buffer-local minor mode.  It is *not* enabled
+implicitly by the fit commands.  When enabled, it polls for a changed page or
+window size and refits each window showing the buffer with:
+
+- the scope and axis of the last explicit fit command in that buffer, or
+- =emureader-fit-content-default-scope= and
+  =emureader-fit-content-default-axis= when no explicit command has been used.
+
+The mode waits for two consecutive polling checks with the same page before it
+acts.  This gives EmuReader's queued page commands time to settle.  Turning
+rotation at the window also clears the fitted marker and causes an automatic
+refit when the mode is active.  Manual zoom commands do not implicitly disable
+the mode; disable it if you want a manual zoom to persist across page changes.
+
+* The content measurement
+
+The native module =emureader-fit-content-dyn--bounds= renders the requested page
+with MuPDF using the same rotation as EmuReader's window.  It returns a
+normalized top-left box =[x0 y0 x1 y1]=.
+
+** =main=: Sioyek compatibility
+
+The =main= implementation follows Sioyek's =Document::get_page_size_smart=:
+
+- Render at 0.75 pixels per point (54 dpi).
+- Count pixels with brightness below 250.
+- Project counts to column and row histograms.
+- Skip columns or rows below one third of the average non-white count.
+- Add a ten-analysis-pixel border at both ends.
+
+The post-increment indexing of Sioyek's loops is reproduced, so the result for a
+standard page matches Sioyek's heuristic.  This is intentionally the
+density-based scope that can drop sparse margin content.
+
+** =completion=: complete visible content
+
+The =completion= scope is a separate visible-ink detector:
+
+- Render at 108 dpi, reducing the analysis resolution if a page would exceed
+  2000 pixels on its largest side.
+- Estimate the paper/background colour with per-channel medians over a
+  subsampled grid of the page.
+- Treat a pixel as ink when its largest RGB channel difference from the
+  background is greater than 16.
+- Find 8-connected components and discard components smaller than three
+  pixels; keep the bounding box of every remaining component.
+- Add a one-analysis-pixel guard and a physical padding controlled by
+  =emureader-fit-content-completion-padding=.
+
+If no component remains (for example on a blank page), or if the module cannot
+read the page, the Lisp layer falls back to the full page box.  The detector is
+visual: scanned pages work without a text layer, and invisible OCR text or a
+white background rectangle does not by itself enlarge the box.  It is still a
+heuristic; very faint content below the ink threshold and very small isolated
+marks can be missed, and visible page furniture is treated as content.
+
+* Fitting geometry
+
+For a page image of =W= x =H= pixels at the current absolute scale =S=, a content
+box =[x0 y0 x1 y1]= has content dimensions
+=(x1-x0)*W= and =(y1-y0)*H=.  The target scale is:
+
+- width: =S * window_width / content_width=
+- height: =S * (window_height - 20) / content_height=
+- both: the smaller of =S * (window_width - 20) / content_width= and
+  =S * (window_height - 20) / content_height=
+
+The twenty-pixel height/both margin mirrors Sioyek's viewport margin.  Width
+fits use the full window width.  The scale is applied through
+=emureader-enlarge-size=, which also centers the page.  The content center is
+then aligned with the window center on the fitted axes:
+
+- width and both-axis fits use EmuReader's public horizontal scroll commands,
+  so horizontal alignment has EmuReader's column granularity;
+- height and both-axis fits set the window's pixel vscroll and clamp it to the
+  image;
+- after scaling, the package checks that the measured content still fits.  If
+  EmuReader's minimum scale limit prevents it, a message reports that the
+  content exceeds the window.
+
+Width-only fits promise horizontal completeness only; use the height or both
+commands when the whole content should be visible without vertical scrolling.
+The page's white margins are not removed from the document or the image; they
+remain scrollable.
+
+* Customization
+
+#+begin_src emacs-lisp
+(defcustom emureader-fit-content-default-scope 'completion ...)
+(defcustom emureader-fit-content-default-axis 'width ...)
+(defcustom emureader-fit-content-completion-padding 8.0 ...)
+#+end_src
+
+- =emureader-fit-content-default-scope= (=completion= or =main=): scope for
+  automatic refitting when no explicit fit command has been used in a buffer.
+- =emureader-fit-content-default-axis= (=width=, =height=, or =both=): axis for
+  that automatic fit.
+- =emureader-fit-content-completion-padding= (points, default 8.0): physical
+  padding around the =completion= envelope.  It does not apply to =main=,
+  which keeps Sioyek's ten-pixel border.
+
+* Reading-history integration
+
+When EmuReader's =emureader-history= extension is available, this package
+registers two hooks:
+
+- =emureader-history-extra-save-functions= stores the buffer's automatic-fit
+  flag and last =scope/axis= choice with the reading-history entry.
+- =emureader-history-extra-restore-functions= restores those values, re-enables
+  automatic fitting when it was on, and applies the saved fit before the
+  history anchor is restored.
+
+Fits also run =emureader-fit-content-after-fit-hook= with the fitted window.
+History uses that notification to save views changed by automatic refits.
+Without =emureader-history= these hooks have no effect.
+
+* Compatibility and limitations
+
+- EmuReader 0.4.1 exposes no extension hook for content fitting.  This package
+  uses its public commands/functions and reads the displayed page image
+  dimensions from the overlay display property.  It advises the public
+  =emureader-rotate-clockwise= and =emureader-rotate-counter-clockwise=
+  commands to track window rotation.  A future EmuReader change to those
+  interfaces may require an update.
+- The fit commands work only in graphical Emacs frames.
+- Direct calls to EmuReader's internal rotate-page module function bypass the
+  rotation tracker.  Use the public rotate commands.
+- Manual fit alignment is not automatically restored after EmuReader re-centers
+  a page on window resize.  Enable =emureader-fit-content-auto-mode= for automatic
+  refitting after page and window-size changes.
+- =completion= intentionally prefers completeness over tightness.  Headers,
+  footers, page numbers, and watermarks are visible content.  There is no
+  semantic classifier that tries to exclude them.
+- Fitting cannot go below EmuReader's own minimum scale (about 0.25) or above
+  its maximum.  The package warns when the measured content does not fit after
+  scaling instead of silently claiming success.
+- The =main= scope is the Sioyek algorithm in display orientation, not a
+  byte-for-byte copy of Sioyek's Qt widget.  Some page edge cases may differ
+  because MuPDF renders the page at the window's current rotation.
+
+* Tests
+
+The batch tests use ERT, a small PDF fixture with dense main text, a
+left-margin heading, a short right-margin note and a blank second page, and a
+full-page raster fixture with the same sparse margin material:
+
+#+begin_src shell
+make test
+#+end_src
+
+The Makefile adds a sibling =../emureader-*= checkout to the load path when
+present.  When EmuReader is installed elsewhere, pass
+=EMACS_LOAD_PATH="-L /path/to/emureader"= to =make compile= and =make test= as
+well.
+
+They cover both measurement scopes, complete-scope padding, rotation,
+blank/invalid pages, target-scale and scroll calculations, fit validation, and
+the minor-mode timer.  Static checks:
+
+#+begin_src shell
+make compile
+make checkdoc
+#+end_src
+
+The graphical tests exercise the real EmuReader window, page image, scrolling,
+automatic page-change refits, and rotation:
+
+#+begin_src shell
+make gui-test EMACS_LOAD_PATH="-L /path/to/built/emureader"
+#+end_src
+
+This target needs a graphical display and an EmuReader installation whose
+=emureader-dyn= module is built.  In a headless environment it can be run under
+Xvfb with a virtual display.  The test writes its log to
+=$EMUREADER_FIT_CONTENT_GUI_LOG=, or to
+=emureader-fit-content-gui-test.log= in the system temporary directory.
+
+* License
+
+GPL-3.0-or-later.  The =main= measurement is based on Sioyek's smart-fit
+algorithm; Sioyek is GPL-3.0-or-later.  The bundled =emacs-module.h= is from GNU
+Emacs and is also GPL-3.0-or-later.
