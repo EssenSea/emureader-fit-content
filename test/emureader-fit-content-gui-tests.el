@@ -18,6 +18,7 @@
 (setq load-prefer-newer t)
 
 (require 'emureader-fit-content)
+(require 'emureader-continuous nil t)
 
 (defconst emureader-fit-content-gui-tests--directory
   (file-name-directory (or load-file-name buffer-file-name))
@@ -268,7 +269,7 @@ the absolute scale requested by the fit calculation."
      #'emureader-fit-content-gui-tests--step-auto-4)))
 
 (defun emureader-fit-content-gui-tests--step-auto-4 ()
-  "Check the automatic fit after rotation and finish."
+  "Check the automatic fit after rotation, then test continuous mode."
   (let ((window (emureader-fit-content-gui-tests--window)))
     (emureader-fit-content-gui-tests--check
      (= 90 (window-parameter window 'emureader-fit-content--rotation))
@@ -279,6 +280,33 @@ the absolute scale requested by the fit calculation."
     (emureader-fit-content-gui-tests--check-result
      "auto/rotated-90" 'width
      (emureader-fit-content-gui-tests--bounds 'completion)))
+  (if (fboundp 'emureader-continuous-scroll-mode)
+      (progn
+        (emureader-continuous-scroll-mode 1)
+        (emureader-fit-content-gui-tests--schedule
+         #'emureader-fit-content-gui-tests--step-continuous))
+    (emureader-fit-content-gui-tests--finish)))
+
+(defun emureader-fit-content-gui-tests--step-continuous ()
+  "Check fit-content's page metrics while continuous display is active."
+  (let ((window (emureader-fit-content-gui-tests--window)))
+    (emureader-fit-content-gui-tests--check
+     (listp (emureader--get-current-page-info window))
+     "continuous scrolling is active")
+    (emureader-fit-content-gui-tests--check
+     (let ((fit-size (emureader-fit-content--image-size window))
+           (page-size (emureader--get-current-page-image-size window)))
+       (and (consp fit-size)
+            (consp page-size)
+            (emureader-fit-content-gui-tests--approx
+             (car fit-size) (car page-size) 0.001)
+            (emureader-fit-content-gui-tests--approx
+             (cdr fit-size) (cdr page-size) 0.001)))
+     "fit-content uses the current page size, not the strip size")
+    (emureader-continuous-scroll-mode -1)
+    (emureader-fit-content-gui-tests--check
+     (null (emureader--get-current-page-info window))
+     "continuous scrolling can be disabled again"))
   (emureader-fit-content-gui-tests--finish))
 
 (condition-case error

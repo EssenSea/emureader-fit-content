@@ -234,6 +234,17 @@ Fits also run =emureader-fit-content-after-fit-hook= with the fitted window.
 History uses that notification to save views changed by automatic refits.
 Without =emureader-history= these hooks have no effect.
 
+* Continuous-scrolling compatibility
+
+When EmuReader's =emureader-continuous-scroll-mode= is active, the
+displayed overlay image is a vertical strip of several pages.  This
+package then uses EmuReader's current-page image-size and
+page-relative-scroll helpers instead of assuming that the overlay image
+is exactly one page.  Automatic fitting, history restoration, and
+vertical fit axes therefore continue to operate on the current page
+while the page strip remains visible.  Older EmuReader versions that
+lack these helpers continue to use the single-page fallback.
+
 * Compatibility and limitations
 
 - EmuReader 0.4.1 exposes no extension hook for content fitting.  This package

@@ -4,7 +4,7 @@
 
 ;; Author: EssenMoon <yueqrgg@gmail.com>
 ;; Maintainer: EssenMoon <yueqrgg@gmail.com>
-;; Version: 0.1.1
+;; Version: 0.1.2
 ;; Package-Requires: ((emacs "27.1") (emureader "0.4.1"))
 ;; Keywords: files, tools
 ;; URL: https://github.com/EssenSea/emureader-fit-content
@@ -67,6 +67,9 @@
 ;; - Register fit state with emureader-history when that extension is
 ;;   available.
 ;; - Notify history after each fit so automatic refits are saved.
+;; Version 0.1.2 (2026-12-27)
+;; - Use the current page image and page-relative scrolling when
+;;   EmuReader continuous scrolling is active.
 
 ;;; Code:
 
@@ -247,10 +250,22 @@ WINDOW does not currently show an EmuReader page."
   "Return the page image dimensions of WINDOW as (WIDTH . HEIGHT).
 The values are floats in Emacs window pixels.  Return nil when the
 display property does not expose usable dimensions."
-  (let* ((overlay (emureader-fit-content--window-overlay window))
+  (let* ((page-size
+          (and (fboundp 'emureader--get-current-page-image-size)
+               (ignore-errors
+                 (emureader--get-current-page-image-size window))))
+         (overlay (emureader-fit-content--window-overlay window))
          (display (and overlay (overlay-get overlay 'display)))
          (plist (and (consp display) (cdr display))))
     (cond
+     ((and page-size
+           (consp page-size)
+           (numberp (car page-size))
+           (numberp (cdr page-size))
+           (> (car page-size) 0)
+           (> (cdr page-size) 0))
+      (cons (float (car page-size))
+            (float (cdr page-size))))
      ((and plist
            (numberp (plist-get plist :width))
            (numberp (plist-get plist :height)))
@@ -476,11 +491,12 @@ limit prevents the requested content from fitting."
                         (with-selected-window window
                           (emureader-scroll-left (- columns)))))))))
               (when (memq axis '(height both))
-                (set-window-vscroll
-                 window
-                 (emureader-fit-content--vertical-scroll
-                  (cdr scaled-image) scaled-height bounds)
-                 t))
+                (let ((vscroll
+                       (emureader-fit-content--vertical-scroll
+                        (cdr scaled-image) scaled-height bounds)))
+                  (if (fboundp 'emureader--set-window-page-vscroll)
+                      (emureader--set-window-page-vscroll window vscroll t)
+                    (set-window-vscroll window vscroll t))))
               (unless (emureader-fit-content--content-fits-p
                        bounds (car scaled-image) (cdr scaled-image)
                        scaled-width scaled-height axis)
