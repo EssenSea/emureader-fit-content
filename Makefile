@@ -24,7 +24,7 @@ MODULE_SOURCE := emureader-fit-content-core.c
 
 # Local development may keep an unpacked EmuReader checkout next to this
 # package.  Packaged installations can override EMACS_LOAD_PATH.
-EMUREADER_DIR ?= $(firstword $(wildcard ../emureader-*))
+EMUREADER_DIR ?= $(firstword $(wildcard ../emureader ../emureader-[0-9]*))
 EMACS_LOAD_PATH ?= $(if $(EMUREADER_DIR),-L $(EMUREADER_DIR))
 TEST_LOAD_PATH := -L . $(EMACS_LOAD_PATH)
 

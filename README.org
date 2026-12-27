@@ -53,8 +53,24 @@ refitting are verified by the graphical tests (see [[*Tests][Tests]]).
 
 * Installation and building
 
-Place this directory on Emacs's =load-path= (or install it from a package
-archive once published) and build the native module once:
+The package is available from GitHub and can be installed with
+=package-vc=:
+
+#+begin_src emacs-lisp
+(use-package emureader-fit-content
+  :vc (:url "https://github.com/EssenSea/emureader-fit-content" :rev :newest)
+  :after emureader)
+#+end_src
+
+Build the native module once after installation:
+
+#+begin_src emacs-lisp
+(require 'emureader-fit-content)
+(emureader-fit-content-build)
+#+end_src
+
+For a manual checkout, place the directory on Emacs's =load-path= and
+build the module:
 
 #+begin_src emacs-lisp
 (add-to-list 'load-path "/path/to/emureader-fit-content")
@@ -280,8 +296,9 @@ full-page raster fixture with the same sparse margin material:
 make test
 #+end_src
 
-The Makefile adds a sibling =../emureader-*= checkout to the load path when
-present.  When EmuReader is installed elsewhere, pass
+The Makefile adds a sibling =../emureader= or versioned =../emureader-*=
+checkout to the load path when present.  When EmuReader is installed
+elsewhere, pass
 =EMACS_LOAD_PATH="-L /path/to/emureader"= to =make compile= and =make test= as
 well.
 
