@@ -4,7 +4,7 @@
 
 ;; Author: EssenMoon <yueqrgg@gmail.com>
 ;; Maintainer: EssenMoon <yueqrgg@gmail.com>
-;; Version: 0.1.2
+;; Version: 0.1.3
 ;; Package-Requires: ((emacs "27.1") (emureader "0.4.1"))
 ;; Keywords: files, tools
 ;; URL: https://github.com/EssenSea/emureader-fit-content
@@ -70,6 +70,9 @@
 ;; Version 0.1.2 (2026-12-27)
 ;; - Use the current page image and page-relative scrolling when
 ;;   EmuReader continuous scrolling is active.
+;; Version 0.1.3 (2026-12-28)
+;; - Update package documentation for the current EmuReader helpers and
+;;   remove author-specific front matter.
 
 ;;; Code:
 

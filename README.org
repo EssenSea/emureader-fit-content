@@ -1,11 +1,10 @@
 #+TITLE: EmuReader Fit Content
-#+AUTHOR: EssenMoon
 #+OPTIONS: toc:nil
 
 = EmuReader Fit Content =
 
 This package adds content-aware fitting commands to
-[[https://codeberg.org/MonadicSheep/emureader][EmuReader]].  It does not patch or
+[[https://github.com/EssenSea/emureader][EmuReader]].  It does not patch or
 replace EmuReader's renderer.  A separate MuPDF dynamic module measures a page,
 and a small Emacs Lisp layer applies the resulting scale and position through
 EmuReader's own commands.
@@ -248,8 +247,10 @@ lack these helpers continue to use the single-page fallback.
 * Compatibility and limitations
 
 - EmuReader 0.4.1 exposes no extension hook for content fitting.  This package
-  uses its public commands/functions and reads the displayed page image
-  dimensions from the overlay display property.  It advises the public
+  uses its public commands/functions and, when available, EmuReader's
+  current-page image-size and page-relative-scroll helpers; otherwise it reads
+  the displayed page image dimensions from the overlay display property.  It
+  advises the public
   =emureader-rotate-clockwise= and =emureader-rotate-counter-clockwise=
   commands to track window rotation.  A future EmuReader change to those
   interfaces may require an update.
