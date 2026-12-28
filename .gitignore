@@ -1,6 +1,7 @@
 *.so
 *.dylib
 *.dll
+*.tmp
 *.elc
 .scratch/
 test/fixtures/*.aux

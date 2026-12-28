@@ -41,7 +41,8 @@ $(LIBRARY): $(MODULE_SOURCE) emacs-module.h
 	  exit 1; \
 	fi
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(MUPDF_CFLAGS) $(PLATFORM_LDFLAGS) \
-	  -o $@ $(MODULE_SOURCE) $(LDFLAGS) $(MUPDF_LIBS) -lm
+	  -o $@.tmp $(MODULE_SOURCE) $(LDFLAGS) $(MUPDF_LIBS) -lm
+	mv -f $@.tmp $@
 
 compile: $(LIBRARY)
 	$(EMACS_BATCH) $(TEST_LOAD_PATH) \
@@ -64,4 +65,4 @@ gui-test: $(LIBRARY)
 check: compile checkdoc test
 
 clean:
-	rm -f $(LIBRARY) emureader-fit-content.elc test/*.elc
+	rm -f $(LIBRARY) $(LIBRARY).tmp emureader-fit-content.elc test/*.elc

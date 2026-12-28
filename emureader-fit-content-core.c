@@ -53,6 +53,7 @@ int plugin_is_GPL_compatible;
 #define EFC_COMPLETION_INK_THRESHOLD 16
 #define EFC_COMPLETION_MIN_AREA 3
 #define EFC_COMPLETION_GUARD 1
+#define EFC_DOCUMENT_CACHE_SIZE 4
 
 typedef struct
 {
@@ -60,9 +61,11 @@ typedef struct
   char *file_id;
   fz_document *doc;
   int page_count;
+  unsigned long age;
 } EfcDocumentCache;
 
-static EfcDocumentCache efc_cache;
+static EfcDocumentCache efc_cache[EFC_DOCUMENT_CACHE_SIZE];
+static unsigned long efc_cache_tick;
 static fz_context *efc_context;
 
 static char *
@@ -81,13 +84,15 @@ efc_strdup (const char *s)
 }
 
 static void
-efc_drop_cached_document (void)
+efc_drop_cache_entry (EfcDocumentCache *entry)
 {
-  if (efc_cache.doc && efc_context)
-    fz_drop_document (efc_context, efc_cache.doc);
-  free (efc_cache.path);
-  free (efc_cache.file_id);
-  memset (&efc_cache, 0, sizeof efc_cache);
+  if (!entry)
+    return;
+  if (entry->doc && efc_context)
+    fz_drop_document (efc_context, entry->doc);
+  free (entry->path);
+  free (entry->file_id);
+  memset (entry, 0, sizeof *entry);
 }
 
 static bool
@@ -126,27 +131,51 @@ efc_ensure_context (void)
 }
 
 static bool
-efc_ensure_document (const char *path, const char *file_id)
+efc_ensure_document (const char *path, const char *file_id,
+                     EfcDocumentCache **entry_out)
 {
   fz_document *doc = NULL;
   int page_count = 0;
   char *path_copy = NULL;
   char *id_copy = NULL;
+  EfcDocumentCache *empty = NULL;
+  EfcDocumentCache *oldest = NULL;
+  EfcDocumentCache *target = NULL;
+  const char *id = file_id ? file_id : "";
 
   fz_var (doc);
   fz_var (page_count);
+  fz_var (empty);
+  fz_var (oldest);
+  fz_var (target);
 
+  if (entry_out)
+    *entry_out = NULL;
   if (!path || !*path)
     return false;
   if (!efc_ensure_context ())
     return false;
 
-  if (efc_cache.doc && efc_cache.path && efc_cache.file_id
-      && strcmp (efc_cache.path, path) == 0
-      && strcmp (efc_cache.file_id, file_id ? file_id : "") == 0)
-    return true;
-
-  efc_drop_cached_document ();
+  for (int i = 0; i < EFC_DOCUMENT_CACHE_SIZE; ++i)
+    {
+      EfcDocumentCache *entry = &efc_cache[i];
+      if (entry->doc && entry->path && entry->file_id
+          && strcmp (entry->path, path) == 0
+          && strcmp (entry->file_id, id) == 0)
+        {
+          entry->age = ++efc_cache_tick;
+          if (entry_out)
+            *entry_out = entry;
+          return true;
+        }
+      if (!entry->doc && !empty)
+        empty = entry;
+      if (!oldest || entry->age < oldest->age)
+        oldest = entry;
+    }
+  target = empty ? empty : oldest;
+  if (target)
+    efc_drop_cache_entry (target);
 
   fz_try (efc_context)
     {
@@ -166,7 +195,7 @@ efc_ensure_document (const char *path, const char *file_id)
     }
 
   path_copy = efc_strdup (path);
-  id_copy = efc_strdup (file_id ? file_id : "");
+  id_copy = efc_strdup (id);
   if (!path_copy || !id_copy)
     {
       free (path_copy);
@@ -175,10 +204,20 @@ efc_ensure_document (const char *path, const char *file_id)
       return false;
     }
 
-  efc_cache.path = path_copy;
-  efc_cache.file_id = id_copy;
-  efc_cache.doc = doc;
-  efc_cache.page_count = page_count;
+  if (!target)
+    {
+      free (path_copy);
+      free (id_copy);
+      fz_drop_document (efc_context, doc);
+      return false;
+    }
+  target->path = path_copy;
+  target->file_id = id_copy;
+  target->doc = doc;
+  target->page_count = page_count;
+  target->age = ++efc_cache_tick;
+  if (entry_out)
+    *entry_out = target;
   return true;
 }
 
@@ -611,6 +650,7 @@ efc_bounds (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
   double padding;
   float dpi = 0.0f;
   fz_pixmap *pix = NULL;
+  EfcDocumentCache *entry = NULL;
   double bounds[4];
   int width = 0;
   int height = 0;
@@ -640,12 +680,12 @@ efc_bounds (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
   if (rotation % 90 != 0 || (scope != 0 && scope != 1))
     goto cleanup;
 
-  if (!efc_ensure_document (path, file_id))
+  if (!efc_ensure_document (path, file_id, &entry))
     goto cleanup;
-  if (page < 0 || page >= efc_cache.page_count)
+  if (!entry || page < 0 || page >= entry->page_count)
     goto cleanup;
 
-  pix = efc_render_page (efc_context, efc_cache.doc, (int) page,
+  pix = efc_render_page (efc_context, entry->doc, (int) page,
                          scope == 0 ? EFC_MAIN_DPI : EFC_COMPLETION_DPI,
                          (int) rotation, &dpi);
   if (!pix)

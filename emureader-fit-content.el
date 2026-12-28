@@ -4,7 +4,7 @@
 
 ;; Author: EssenMoon <yueqrgg@gmail.com>
 ;; Maintainer: EssenMoon <yueqrgg@gmail.com>
-;; Version: 0.1.6
+;; Version: 0.1.7
 ;; Package-Requires: ((emacs "27.1") (emureader "0.4.1"))
 ;; Keywords: files, tools
 ;; URL: https://github.com/EssenSea/emureader-fit-content
@@ -83,6 +83,10 @@
 ;; - Replace the repeating automatic-refit poll with event-driven
 ;;   one-shot idle checks.
 ;; - Bound the content-bounds cache with LRU eviction.
+;; Version 0.1.7 (2026-12-28)
+;; - Subscribe to EmuReader's public page-change hook when available.
+;; - Cache several MuPDF documents instead of one.
+;; - Preserve the old native module when a rebuild fails.
 
 ;;; Code:
 
@@ -158,8 +162,8 @@ for these fits.  Width-only fits use the full window width.")
 
 (declare-function emureader-fit-content-dyn--bounds
                   "ext:emureader-fit-content-dyn.so"
-                  (file page rotation scope padding file-id))
-(declare-function emureader-dyn--window-rotation "ext:emureader-dyn.so" ())
+                  (file page rotation scope padding file-id) t)
+(declare-function emureader-dyn--window-rotation "ext:emureader-dyn.so" () t)
 
 (defvar emureader-fit-content--bounds-cache (make-hash-table :test #'equal)
   "Cache of content bounds keyed by file, page, rotation, and scope.")
@@ -178,6 +182,8 @@ for these fits.  Width-only fits use the full window width.")
 Functions are called with one argument, the window that was fitted.")
 
 (defvar emureader-fit-content-auto-mode)
+(defvar emureader-fit-content--module-load-error nil
+  "Last error message from loading the native module.")
 
 ;;; Native module management
 
@@ -189,11 +195,18 @@ Return non-nil when the module function is available."
                  (fboundp 'emureader-fit-content-dyn--bounds))
       (when (and emureader-fit-content-module
                  (file-exists-p emureader-fit-content-module))
-        (condition-case nil
+        (condition-case error
             (let ((load-path (cons emureader-fit-content-directory load-path)))
               (require 'emureader-fit-content-dyn)
-              (setq loaded t))
-          (error nil))))
+              (setq loaded t
+                    emureader-fit-content--module-load-error nil))
+          (error
+           (let ((message-text (error-message-string error)))
+             (unless (equal message-text
+                            emureader-fit-content--module-load-error)
+               (setq emureader-fit-content--module-load-error message-text)
+               (message "emureader-fit-content: cannot load native module: %s"
+                        message-text)))))))
     (when (and loaded
                (fboundp 'emureader-fit-content--schedule-all-auto-checks))
       (emureader-fit-content--schedule-all-auto-checks)))
@@ -219,11 +232,8 @@ Load the module when its file exists and it is not loaded yet."
           (compilation-buffer-name-function
            (lambda (_name)
              "*emureader-fit-content-module-compilation*")))
-      (when (and emureader-fit-content-module
-                 (file-exists-p emureader-fit-content-module))
-        (delete-file emureader-fit-content-module))
       (let ((buffer (compile (concat (shell-quote-argument make)
-                                     " module"))))
+                                     " -B module"))))
         (with-current-buffer (if (bufferp buffer)
                                  buffer
                                "*emureader-fit-content-module-compilation*")
@@ -800,27 +810,32 @@ coalesced into one check."
     (with-current-buffer (window-buffer window)
       (emureader-fit-content--schedule-auto-check))))
 
-(defconst emureader-fit-content--page-change-functions
-  '(emureader-first-page
-    emureader-last-page
-    emureader-goto-page
-    emureader--non-queue-next-page
-    emureader--non-queue-previous-page
-    emureader--non-queue-scroll-up-or-prev-page
-    emureader--non-queue-scroll-down-or-next-page
-    emureader--non-queue-scroll-up-screen-or-prev-page
-    emureader--non-queue-scroll-down-screen-or-next-page
-    emureader--non-queue-mwheel-scroll-up
-    emureader--non-queue-mwheel-scroll-down)
-  "EmuReader functions after which the displayed page may have changed.")
+(defun emureader-fit-content--auto-page-change (window _page)
+  "Schedule an automatic refit check after WINDOW's page changed."
+  (when (window-live-p window)
+    (with-current-buffer (window-buffer window)
+      (emureader-fit-content--schedule-auto-check))))
 
-;; Page commands can also run from timers or extension hooks, where
-;; `post-command-hook' does not run.  Advise the low-level functions so the
-;; scheduled check still observes the final page.
-(dolist (function emureader-fit-content--page-change-functions)
-  (when (fboundp function)
-    (unless (advice-member-p #'emureader-fit-content--auto-change function)
-      (advice-add function :after #'emureader-fit-content--auto-change))))
+(if (boundp 'emureader-page-change-hook)
+    (add-hook 'emureader-page-change-hook
+              #'emureader-fit-content--auto-page-change)
+  ;; Compatibility with EmuReader releases that predate the public
+  ;; page-change hook.
+  (dolist (function
+           '(emureader-first-page
+             emureader-last-page
+             emureader-goto-page
+             emureader--non-queue-next-page
+             emureader--non-queue-previous-page
+             emureader--non-queue-scroll-up-or-prev-page
+             emureader--non-queue-scroll-down-or-next-page
+             emureader--non-queue-scroll-up-screen-or-prev-page
+             emureader--non-queue-scroll-down-screen-or-next-page
+             emureader--non-queue-mwheel-scroll-up
+             emureader--non-queue-mwheel-scroll-down))
+    (when (fboundp function)
+      (unless (advice-member-p #'emureader-fit-content--auto-change function)
+        (advice-add function :after #'emureader-fit-content--auto-change)))))
 
 (when (boundp 'emureader-window-created-hook)
   (add-hook 'emureader-window-created-hook

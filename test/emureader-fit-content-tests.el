@@ -235,5 +235,18 @@ FILE defaults to the margin-content fixture."
       (emureader-fit-content--page-bounds "/tmp/a.pdf" 2 0 'main)
       (should (= calls 4)))))
 
+(ert-deftest emureader-fit-content-tests-document-cache ()
+  "Alternating documents and rotations keeps returning valid bounds."
+  (let ((emureader-fit-content--bounds-cache (make-hash-table :test #'equal))
+        (emureader-fit-content--bounds-cache-order nil))
+    (dolist (spec (list (list emureader-fit-content-tests--fixture 0)
+                        (list emureader-fit-content-tests--raster-fixture 0)
+                        (list emureader-fit-content-tests--fixture 90)
+                        (list emureader-fit-content-tests--raster-fixture 90)))
+      (should
+       (emureader-fit-content--valid-bounds-p
+        (emureader-fit-content--page-bounds (car spec) 0 (cadr spec)
+                                            'completion))))))
+
 (provide 'emureader-fit-content-tests)
 ;;; emureader-fit-content-tests.el ends here

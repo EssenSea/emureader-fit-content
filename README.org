@@ -27,6 +27,8 @@ scope and adds a complete visible-content scope that includes that material.
   Qt, no Sioyek binary, and no external =mutool= process is required.
 - Bounded LRU content-bound caching per file version, page, rotation, scope,
   and padding; see =emureader-fit-content-bounds-cache-size=.
+- A small LRU cache of open MuPDF documents for interleaved fits across
+  multiple documents.
 
 The two scopes are:
 
@@ -42,7 +44,9 @@ more loosely, but it avoids silently dropping sparse margin material.
 * Requirements
 
 - GNU Emacs 27.1 or newer with dynamic module support.
-- =emureader= 0.4.1 or newer.
+- =emureader= 0.4.1 or newer.  The public page-change hook and the
+  history/continuous integration are provided by the maintained fork
+  (0.6.7 or newer); older releases use a command-advice fallback.
 - MuPDF 1.26 or newer with development headers and libraries.
 - A C compiler, GNU Make, and =pkg-config= for building the native module.
 - A graphical Emacs frame.  EmuReader itself displays page images and needs a
@@ -136,8 +140,8 @@ wider than the window.
 
 =emureader-fit-content-auto-mode= is a buffer-local minor mode.  It is *not* enabled
 implicitly by the fit commands.  When enabled, it schedules a one-shot idle
-check after page commands, window changes, rotation, and EmuReader display
-hooks, and refits each window showing the buffer with:
+check after EmuReader's page-change hook, window changes, rotation, and
+display hooks, and refits each window showing the buffer with:
 
 - the scope and axis of the last explicit fit command in that buffer, or
 - =emureader-fit-content-default-scope= and
@@ -265,7 +269,9 @@ lack these helpers continue to use the single-page fallback.
 
 * Compatibility and limitations
 
-- EmuReader 0.4.1 exposes no extension hook for content fitting.  This package
+- EmuReader 0.4.1 exposes no page-change extension hook.  This package
+  uses =emureader-page-change-hook= on EmuReader 0.6.7 or newer and falls
+  back to advising its public page commands on older releases.  It also
   uses its public commands/functions and, when available, EmuReader's
   current-page image-size and page-relative-scroll helpers; otherwise it reads
   the displayed page image dimensions from the overlay display property.  It
