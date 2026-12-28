@@ -21,11 +21,12 @@ scope and adds a complete visible-content scope that includes that material.
 - =emureader-fit-content-completion=: all visible, non-noise content, including
   sparse margin notes and headings.
 - Width, height, and both-axis variants of both scopes.
-- =emureader-fit-content-auto-mode=: optional automatic refitting when the displayed
-  page or window size changes.
+- Event-driven =emureader-fit-content-auto-mode=: optional automatic refitting
+  after page or window changes, using one-shot idle checks instead of polling.
 - A native module built against the same system MuPDF that EmuReader uses; no
   Qt, no Sioyek binary, and no external =mutool= process is required.
-- Content-bound caching per file version, page, rotation, scope, and padding.
+- Bounded LRU content-bound caching per file version, page, rotation, scope,
+  and padding; see =emureader-fit-content-bounds-cache-size=.
 
 The two scopes are:
 
@@ -134,18 +135,20 @@ center the content vertically and also horizontally when the page image is
 wider than the window.
 
 =emureader-fit-content-auto-mode= is a buffer-local minor mode.  It is *not* enabled
-implicitly by the fit commands.  When enabled, it polls for a changed page or
-window size and refits each window showing the buffer with:
+implicitly by the fit commands.  When enabled, it schedules a one-shot idle
+check after page commands, window changes, rotation, and EmuReader display
+hooks, and refits each window showing the buffer with:
 
 - the scope and axis of the last explicit fit command in that buffer, or
 - =emureader-fit-content-default-scope= and
   =emureader-fit-content-default-axis= when no explicit command has been used.
 
-The mode waits for two consecutive polling checks with the same page before it
-acts.  This gives EmuReader's queued page commands time to settle.  Turning
-rotation at the window also clears the fitted marker and causes an automatic
-refit when the mode is active.  Manual zoom commands do not implicitly disable
-the mode; disable it if you want a manual zoom to persist across page changes.
+The check coalesces a burst of events and waits for two checks with the same
+page before it acts.  This gives EmuReader's queued page commands time to
+settle without polling continuously.  Turning rotation at the window also
+clears the fitted marker and causes an automatic refit when the mode is
+active.  Manual zoom commands do not implicitly disable the mode; disable it
+if you want a manual zoom to persist across page changes.
 
 * The content measurement
 
@@ -304,7 +307,7 @@ well.
 
 They cover both measurement scopes, complete-scope padding, rotation,
 blank/invalid pages, target-scale and scroll calculations, fit validation, and
-the minor-mode timer.  Static checks:
+the minor-mode scheduler and its bounded cache.  Static checks:
 
 #+begin_src shell
 make compile

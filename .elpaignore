@@ -6,3 +6,4 @@ test
 *.dylib
 *.dll
 *.elc
+*.o

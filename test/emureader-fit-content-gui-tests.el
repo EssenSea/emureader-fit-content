@@ -279,7 +279,10 @@ the absolute scale requested by the fit calculation."
      "auto mode refits after rotation")
     (emureader-fit-content-gui-tests--check-result
      "auto/rotated-90" 'width
-     (emureader-fit-content-gui-tests--bounds 'completion)))
+     (emureader-fit-content-gui-tests--bounds 'completion))
+    (emureader-fit-content-gui-tests--check
+     (null emureader-fit-content--auto-timer)
+     "auto mode leaves no pending timer after settling"))
   (if (fboundp 'emureader-continuous-scroll-mode)
       (progn
         (emureader-continuous-scroll-mode 1)

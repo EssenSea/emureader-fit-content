@@ -4,7 +4,7 @@
 
 ;; Author: EssenMoon <yueqrgg@gmail.com>
 ;; Maintainer: EssenMoon <yueqrgg@gmail.com>
-;; Version: 0.1.4
+;; Version: 0.1.6
 ;; Package-Requires: ((emacs "27.1") (emureader "0.4.1"))
 ;; Keywords: files, tools
 ;; URL: https://github.com/EssenSea/emureader-fit-content
@@ -75,10 +75,19 @@
 ;; Version 0.1.4 (2026-12-28)
 ;; - Document package-vc installation and the current build/test helper
 ;;   paths.
+;; Version 0.1.5 (2026-12-28)
+;; - Keep rotation tracking in sync with EmuReader's native per-window
+;;   rotation so views restored by emureader-history use the correct
+;;   content bounds.
+;; Version 0.1.6 (2026-12-28)
+;; - Replace the repeating automatic-refit poll with event-driven
+;;   one-shot idle checks.
+;; - Bound the content-bounds cache with LRU eviction.
 
 ;;; Code:
 
 (require 'emureader)
+(require 'cl-lib)
 
 (defgroup emureader-fit-content nil
   "Fit EmuReader pages to their content."
@@ -105,6 +114,13 @@ The value is `width', `height', or `both'."
 This applies to the `completion' scope only.  The `main' scope keeps
 Sioyek's original ten-pixel border."
   :type 'number
+  :group 'emureader-fit-content)
+
+(defcustom emureader-fit-content-bounds-cache-size 1024
+  "Maximum number of cached page content boxes.
+When the cache exceeds this number, the least recently used entries
+are discarded.  A value of 0 disables caching and nil means no limit."
+  :type '(choice (const :tag "Unlimited" nil) integer)
   :group 'emureader-fit-content)
 
 (defconst emureader-fit-content-directory
@@ -137,21 +153,25 @@ Increase this when the algorithm changes in an incompatible way.")
 Sioyek subtracts twenty pixels from the height and from both dimensions
 for these fits.  Width-only fits use the full window width.")
 
-(defconst emureader-fit-content--poll-delay 0.05
-  "Polling delay used by `emureader-fit-content-auto-mode'.")
+(defconst emureader-fit-content--settle-delay 0.05
+  "Idle delay used before checking a changed view for automatic fitting.")
 
 (declare-function emureader-fit-content-dyn--bounds
                   "ext:emureader-fit-content-dyn.so"
                   (file page rotation scope padding file-id))
+(declare-function emureader-dyn--window-rotation "ext:emureader-dyn.so" ())
 
 (defvar emureader-fit-content--bounds-cache (make-hash-table :test #'equal)
   "Cache of content bounds keyed by file, page, rotation, and scope.")
+
+(defvar emureader-fit-content--bounds-cache-order nil
+  "Content-bounds cache keys ordered from least to most recently used.")
 
 (defvar-local emureader-fit-content--last-spec nil
   "Last (SCOPE . AXIS) pair used explicitly in this buffer.")
 
 (defvar-local emureader-fit-content--auto-timer nil
-  "Repeating timer owned by `emureader-fit-content-auto-mode', or nil.")
+  "Pending one-shot timer owned by `emureader-fit-content-auto-mode'.")
 
 (defvar emureader-fit-content-after-fit-hook nil
   "Hook run after a fit has been applied.
@@ -164,14 +184,19 @@ Functions are called with one argument, the window that was fitted.")
 (defun emureader-fit-content--load-module ()
   "Load the native module if its file exists.
 Return non-nil when the module function is available."
-  (unless (and (featurep 'emureader-fit-content-dyn)
-               (fboundp 'emureader-fit-content-dyn--bounds))
-    (when (and emureader-fit-content-module
-               (file-exists-p emureader-fit-content-module))
-      (condition-case nil
-          (let ((load-path (cons emureader-fit-content-directory load-path)))
-            (require 'emureader-fit-content-dyn))
-        (error nil))))
+  (let ((loaded nil))
+    (unless (and (featurep 'emureader-fit-content-dyn)
+                 (fboundp 'emureader-fit-content-dyn--bounds))
+      (when (and emureader-fit-content-module
+                 (file-exists-p emureader-fit-content-module))
+        (condition-case nil
+            (let ((load-path (cons emureader-fit-content-directory load-path)))
+              (require 'emureader-fit-content-dyn)
+              (setq loaded t))
+          (error nil))))
+    (when (and loaded
+               (fboundp 'emureader-fit-content--schedule-all-auto-checks))
+      (emureader-fit-content--schedule-all-auto-checks)))
   (and (featurep 'emureader-fit-content-dyn)
        (fboundp 'emureader-fit-content-dyn--bounds)))
 
@@ -236,10 +261,28 @@ cannot be used immediately."
              (eq (overlay-buffer overlay) (current-buffer))
              overlay)))))
 
+(defun emureader-fit-content--native-rotation (window)
+  "Return WINDOW's native EmuReader rotation in degrees, or nil."
+  (when (and (window-live-p window)
+             (fboundp 'emureader-dyn--window-rotation))
+    (with-selected-window window
+      (ignore-errors (emureader-dyn--window-rotation)))))
+
+(defun emureader-fit-content--sync-rotation (window)
+  "Synchronise WINDOW's tracked rotation with EmuReader's native state.
+Return the updated rotation in degrees when it was available, or nil."
+  (let ((rotation (emureader-fit-content--native-rotation window)))
+    (when (integerp rotation)
+      (setq rotation (mod rotation 360))
+      (set-window-parameter window 'emureader-fit-content--rotation rotation)
+      rotation)))
+
 (defun emureader-fit-content--window-state (window)
   "Reset per-window state for a new overlay and return its rotation.
 The result is the window's tracked rotation in degrees, or nil when
-WINDOW does not currently show an EmuReader page."
+WINDOW does not currently show an EmuReader page.  When EmuReader's
+native module provides the current rotation, it replaces the tracked
+value so rotations restored by other extensions are respected."
   (let ((overlay (emureader-fit-content--window-overlay window)))
     (unless (eq overlay (window-parameter
                          window 'emureader-fit-content--overlay))
@@ -249,7 +292,9 @@ WINDOW does not currently show an EmuReader page."
       (set-window-parameter window 'emureader-fit-content--pending-page nil)
       (set-window-parameter window 'emureader-fit-content--window-size nil))
     (when overlay
-      (or (window-parameter window 'emureader-fit-content--rotation) 0))))
+      (or (emureader-fit-content--sync-rotation window)
+          (window-parameter window 'emureader-fit-content--rotation)
+          0))))
 
 (defun emureader-fit-content--image-size (window)
   "Return the page image dimensions of WINDOW as (WIDTH . HEIGHT).
@@ -314,6 +359,37 @@ display property does not expose usable dimensions."
               (nth 7 attributes)
               (nth 10 attributes)))))
 
+(defun emureader-fit-content--bounds-cache-trim ()
+  "Discard least recently used content bounds above the cache limit."
+  (when emureader-fit-content-bounds-cache-size
+    (let ((limit (max 0 emureader-fit-content-bounds-cache-size)))
+      (while (> (hash-table-count emureader-fit-content--bounds-cache) limit)
+        (let ((oldest (pop emureader-fit-content--bounds-cache-order)))
+          (if oldest
+              (remhash oldest emureader-fit-content--bounds-cache)
+            (clrhash emureader-fit-content--bounds-cache)
+            (setq emureader-fit-content--bounds-cache-order nil)))))))
+
+(defun emureader-fit-content--bounds-cache-touch (key)
+  "Mark KEY as the most recently used content-bounds cache entry."
+  (setq emureader-fit-content--bounds-cache-order
+        (append (delete key emureader-fit-content--bounds-cache-order)
+                (list key)))
+  (emureader-fit-content--bounds-cache-trim))
+
+(defun emureader-fit-content--bounds-cache-get (key)
+  "Return content bounds cached under KEY, or the missing marker."
+  (let ((value (gethash key emureader-fit-content--bounds-cache
+                        emureader-fit-content--missing)))
+    (unless (eq value emureader-fit-content--missing)
+      (emureader-fit-content--bounds-cache-touch key))
+    value))
+
+(defun emureader-fit-content--bounds-cache-put (key value)
+  "Store VALUE under KEY and enforce the content-bounds cache limit."
+  (puthash key value emureader-fit-content--bounds-cache)
+  (emureader-fit-content--bounds-cache-touch key))
+
 (defun emureader-fit-content--page-bounds (file page rotation scope)
   "Return normalized content bounds for FILE.
 FILE is an absolute file name, PAGE is zero-based, ROTATION is the
@@ -325,8 +401,7 @@ Results are cached and nil is returned for an empty or unreadable page."
                     0.0))
          (key (list emureader-fit-content--cache-version file file-id
                     page rotation scope padding))
-         (cached (gethash key emureader-fit-content--bounds-cache
-                          emureader-fit-content--missing)))
+         (cached (emureader-fit-content--bounds-cache-get key)))
     (cond
      ((eq cached emureader-fit-content--missing)
       (let ((bounds
@@ -336,10 +411,10 @@ Results are cached and nil is returned for an empty or unreadable page."
               padding file-id)))
         (if (emureader-fit-content--valid-bounds-p bounds)
             (progn
-              (puthash key bounds emureader-fit-content--bounds-cache)
+              (emureader-fit-content--bounds-cache-put key bounds)
               bounds)
-          (puthash key emureader-fit-content--empty
-                   emureader-fit-content--bounds-cache)
+          (emureader-fit-content--bounds-cache-put
+           key emureader-fit-content--empty)
           nil)))
      ((eq cached emureader-fit-content--empty) nil)
      ((emureader-fit-content--valid-bounds-p cached) cached)
@@ -579,19 +654,23 @@ controlled by `emureader-fit-content-completion-padding'."
 ;;; Rotation tracking
 
 (defun emureader-fit-content--record-rotation (step)
-  "Advance the selected window's tracked rotation by STEP degrees."
-  (let ((window (selected-window)))
-    (let ((rotation (emureader-fit-content--window-state window)))
-      (when rotation
+  "Update the selected window's tracked rotation after a STEP rotation.
+Use the native rotation when available, otherwise advance the tracked
+rotation by STEP degrees."
+  (let* ((window (selected-window))
+         (rotation (emureader-fit-content--window-state window)))
+    (when rotation
+      (unless (emureader-fit-content--sync-rotation window)
         (set-window-parameter
          window 'emureader-fit-content--rotation
-         (mod (+ rotation step) 360))
-        (with-current-buffer (window-buffer window)
-          (when emureader-fit-content-auto-mode
-            (set-window-parameter
-             window 'emureader-fit-content--fitted-page nil)
-            (set-window-parameter
-             window 'emureader-fit-content--pending-page nil)))))))
+         (mod (+ rotation step) 360)))
+      (with-current-buffer (window-buffer window)
+        (when emureader-fit-content-auto-mode
+          (set-window-parameter
+           window 'emureader-fit-content--fitted-page nil)
+          (set-window-parameter
+           window 'emureader-fit-content--pending-page nil)
+          (emureader-fit-content--schedule-auto-check))))))
 
 (defun emureader-fit-content--after-rotate-clockwise (&rest _arguments)
   "Record a clockwise EmuReader rotation."
@@ -615,9 +694,9 @@ controlled by `emureader-fit-content-completion-padding'."
 
 (defun emureader-fit-content--check-window-page (window)
   "Refit WINDOW when its displayed page has changed.
-The page must remain unchanged for two consecutive timer checks before
-it is fitted, so a queue of page commands settles first.  A window
-resize also schedules a refit."
+The page must remain unchanged for two checks before it is fitted, so
+a queue of page commands settles first.  A window resize also causes
+a refit.  Return non-nil when another check is needed."
   (when (and (window-live-p window)
              (eq (window-buffer window) (current-buffer))
              (display-graphic-p (window-frame window))
@@ -646,7 +725,8 @@ resize also schedules a refit."
             (cond
              ((eql page fitted)
               (set-window-parameter
-               window 'emureader-fit-content--pending-page nil))
+               window 'emureader-fit-content--pending-page nil)
+              nil)
              ((eql page pending)
               (let ((spec
                      (or emureader-fit-content--last-spec
@@ -659,24 +739,16 @@ resize also schedules a refit."
                    (message "emureader-fit-content: %s"
                             (error-message-string error))))
                 ;; Mark the page either way so an unusable page is not
-                ;; retried on every timer tick.
+                ;; retried on every check.
                 (set-window-parameter
                  window 'emureader-fit-content--fitted-page page)
                 (set-window-parameter
-                 window 'emureader-fit-content--pending-page nil)))
+                 window 'emureader-fit-content--pending-page nil)
+                nil))
              (t
               (set-window-parameter
-               window 'emureader-fit-content--pending-page page)))))))))
-
-(defun emureader-fit-content--auto-check (buffer)
-  "Check the windows of BUFFER and refit changed pages."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (when (and emureader-fit-content-auto-mode
-                 (featurep 'emureader-fit-content-dyn)
-                 (fboundp 'emureader-fit-content-dyn--bounds))
-        (dolist (window (get-buffer-window-list buffer nil t))
-          (emureader-fit-content--check-window-page window))))))
+               window 'emureader-fit-content--pending-page page)
+              t))))))))
 
 (defun emureader-fit-content--cancel-auto-timer ()
   "Cancel the buffer's automatic refitting timer."
@@ -684,13 +756,108 @@ resize also schedules a refit."
     (cancel-timer emureader-fit-content--auto-timer))
   (setq emureader-fit-content--auto-timer nil))
 
+(defun emureader-fit-content--schedule-auto-check ()
+  "Schedule one automatic refit check after activity settles.
+A pending check is replaced so a burst of page or window changes is
+coalesced into one check."
+  (when emureader-fit-content-auto-mode
+    (emureader-fit-content--cancel-auto-timer)
+    (let ((buffer (current-buffer)))
+      (setq emureader-fit-content--auto-timer
+            (run-with-idle-timer emureader-fit-content--settle-delay nil
+                                 #'emureader-fit-content--auto-check
+                                 buffer)))))
+
+(defun emureader-fit-content--auto-check (buffer)
+  "Check BUFFER's windows for pending automatic refits."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq emureader-fit-content--auto-timer nil)
+      (when (and emureader-fit-content-auto-mode
+                 (featurep 'emureader-fit-content-dyn)
+                 (fboundp 'emureader-fit-content-dyn--bounds))
+        (let (again)
+          (dolist (window (get-buffer-window-list buffer nil t))
+            (when (emureader-fit-content--check-window-page window)
+              (setq again t)))
+          (when again
+            (emureader-fit-content--schedule-auto-check)))))))
+
+(defun emureader-fit-content--schedule-all-auto-checks ()
+  "Schedule a check in every buffer with automatic refitting enabled."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when emureader-fit-content-auto-mode
+        (emureader-fit-content--schedule-auto-check)))))
+
+(defun emureader-fit-content--auto-change (&rest _arguments)
+  "Schedule an automatic refit check for the current buffer."
+  (emureader-fit-content--schedule-auto-check))
+
+(defun emureader-fit-content--auto-window-change (window)
+  "Schedule an automatic refit check for WINDOW's buffer."
+  (when (window-live-p window)
+    (with-current-buffer (window-buffer window)
+      (emureader-fit-content--schedule-auto-check))))
+
+(defconst emureader-fit-content--page-change-functions
+  '(emureader-first-page
+    emureader-last-page
+    emureader-goto-page
+    emureader--non-queue-next-page
+    emureader--non-queue-previous-page
+    emureader--non-queue-scroll-up-or-prev-page
+    emureader--non-queue-scroll-down-or-next-page
+    emureader--non-queue-scroll-up-screen-or-prev-page
+    emureader--non-queue-scroll-down-screen-or-next-page
+    emureader--non-queue-mwheel-scroll-up
+    emureader--non-queue-mwheel-scroll-down)
+  "EmuReader functions after which the displayed page may have changed.")
+
+;; Page commands can also run from timers or extension hooks, where
+;; `post-command-hook' does not run.  Advise the low-level functions so the
+;; scheduled check still observes the final page.
+(dolist (function emureader-fit-content--page-change-functions)
+  (when (fboundp function)
+    (unless (advice-member-p #'emureader-fit-content--auto-change function)
+      (advice-add function :after #'emureader-fit-content--auto-change))))
+
+(when (boundp 'emureader-window-created-hook)
+  (add-hook 'emureader-window-created-hook
+            #'emureader-fit-content--auto-window-change))
+(when (boundp 'emureader-window-shown-hook)
+  (add-hook 'emureader-window-shown-hook
+            #'emureader-fit-content--auto-window-change))
+(when (boundp 'emureader-after-initial-display-hook)
+  (add-hook 'emureader-after-initial-display-hook
+            #'emureader-fit-content--auto-change))
+
+(defconst emureader-fit-content--auto-hooks
+  '(post-command-hook
+    window-size-change-functions
+    window-configuration-change-hook)
+  "Buffer-local hooks that schedule automatic refit checks.")
+
+(defun emureader-fit-content--install-auto-hooks ()
+  "Install buffer-local hooks used by automatic refitting."
+  (dolist (hook emureader-fit-content--auto-hooks)
+    (add-hook hook #'emureader-fit-content--auto-change nil t)))
+
+(defun emureader-fit-content--remove-auto-hooks ()
+  "Remove buffer-local hooks used by automatic refitting."
+  (dolist (hook emureader-fit-content--auto-hooks)
+    (remove-hook hook #'emureader-fit-content--auto-change t)))
+
 ;;;###autoload
 (define-minor-mode emureader-fit-content-auto-mode
   "Automatically refit pages when the page or window size changes.
 The fit uses the scope and axis of the last explicit fit-content
 command in this buffer, or `emureader-fit-content-default-scope' and
 `emureader-fit-content-default-axis' when none has been used.  This is
-a buffer-local minor mode; the one-shot fit commands do not enable it."
+a buffer-local minor mode; the one-shot fit commands do not enable it.
+Checks are scheduled as one-shot idle timers after page commands,
+window changes, rotation, and display hooks instead of polling, and a
+page is fitted once two checks agree that it is stable."
   :init-value nil
   :lighter " FitContent"
   :group 'emureader-fit-content
@@ -705,13 +872,9 @@ a buffer-local minor mode; the one-shot fit commands do not enable it."
              window 'emureader-fit-content--fitted-page nil)
             (set-window-parameter
              window 'emureader-fit-content--pending-page nil)))
-        (unless (timerp emureader-fit-content--auto-timer)
-          (setq emureader-fit-content--auto-timer
-                (run-at-time
-                 emureader-fit-content--poll-delay
-                 emureader-fit-content--poll-delay
-                 #'emureader-fit-content--auto-check
-                 (current-buffer)))))
+        (emureader-fit-content--install-auto-hooks)
+        (emureader-fit-content--schedule-auto-check))
+    (emureader-fit-content--remove-auto-hooks)
     (remove-hook 'kill-buffer-hook
                  #'emureader-fit-content--cancel-auto-timer t)
     (emureader-fit-content--cancel-auto-timer)))

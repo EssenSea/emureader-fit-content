@@ -13,6 +13,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (require 'emureader-fit-content)
 
 (defconst emureader-fit-content-tests--directory
@@ -184,10 +185,55 @@ FILE defaults to the margin-content fixture."
           (emureader-fit-content-auto-mode 1)
           (should emureader-fit-content-auto-mode)
           (should (timerp emureader-fit-content--auto-timer))
+          (should-not (timer--repeat-delay
+                       emureader-fit-content--auto-timer))
+          (should (memq #'emureader-fit-content--auto-change
+                        post-command-hook))
           (emureader-fit-content-auto-mode -1)
           (should-not emureader-fit-content-auto-mode)
-          (should-not emureader-fit-content--auto-timer))
+          (should-not emureader-fit-content--auto-timer)
+          (should-not (memq #'emureader-fit-content--auto-change
+                            post-command-hook)))
       (kill-buffer buffer))))
+
+(ert-deftest emureader-fit-content-tests-native-rotation-sync ()
+  "Tracked rotation follows the native rotation when it is available."
+  (let ((window (selected-window)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'emureader-dyn--window-rotation)
+                   (lambda () -90)))
+          (should (= -90 (emureader-fit-content--native-rotation window)))
+          (should (= 270 (emureader-fit-content--sync-rotation window)))
+          (should (eql 270
+                       (window-parameter
+                        window 'emureader-fit-content--rotation))))
+      (set-window-parameter
+       window 'emureader-fit-content--rotation nil))))
+
+(ert-deftest emureader-fit-content-tests-bounds-cache-limit ()
+  "The bounds cache evicts least recently used entries."
+  (let ((emureader-fit-content-bounds-cache-size 2)
+        (emureader-fit-content--bounds-cache (make-hash-table :test #'equal))
+        (emureader-fit-content--bounds-cache-order nil)
+        (calls 0))
+    (cl-letf (((symbol-function 'emureader-fit-content--file-id)
+               (lambda (_file) "id"))
+              ((symbol-function 'emureader-fit-content-dyn--bounds)
+               (lambda (_file _page _rotation _scope _padding _file-id)
+                 (setq calls (1+ calls))
+                 [0.1 0.1 0.9 0.9])))
+      (emureader-fit-content--page-bounds "/tmp/a.pdf" 0 0 'main)
+      (emureader-fit-content--page-bounds "/tmp/a.pdf" 1 0 'main)
+      (emureader-fit-content--page-bounds "/tmp/a.pdf" 0 0 'main)
+      (should (= calls 2))
+      (emureader-fit-content--page-bounds "/tmp/a.pdf" 2 0 'main)
+      (should (= calls 3))
+      ;; Page 1 was least recently used and is recomputed.
+      (emureader-fit-content--page-bounds "/tmp/a.pdf" 1 0 'main)
+      (should (= calls 4))
+      ;; Page 2 was the most recently used and remains cached.
+      (emureader-fit-content--page-bounds "/tmp/a.pdf" 2 0 'main)
+      (should (= calls 4)))))
 
 (provide 'emureader-fit-content-tests)
 ;;; emureader-fit-content-tests.el ends here
